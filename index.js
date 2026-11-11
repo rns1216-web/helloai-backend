@@ -1,3 +1,4 @@
+// P46: Allow existing protected Runware image funnel to serve Agenda breakfast/lunch thumbnails.
 // LinkLyfe_P05_20261030_SafetyIntegrity_v1 — targeted drop-in; see PATCH_NOTES_P05.txt.
 // LinkLyfe production subscription identity hardening v20.
 // Adds server-authoritative Google Play subscription verification bound to signed-in Firebase accounts.
@@ -797,7 +798,10 @@ const RUNWARE_SHARED_RESULT_IMAGE_MODE_KEYS = new Set([
   "recipe/quick15",
   "recipe/budget",
   "fitness/quick",
-  "fitness/meals"
+  "fitness/meals",
+  // P46: Agenda-only, locally cached meal thumbnails (no Firestore image uploads).
+  "healthy_eating/breakfast",
+  "healthy_eating/lunch"
 ]);
 
 function validateRequestedTitles(value) {
@@ -2873,6 +2877,17 @@ app.post(
       }
 
       const modeKey = safeString(req.body.modeKey).trim();
+      // An expired account must not generate paid Runware images while the broad
+      // trial gate remains in MONITOR for older Android clients. Other existing
+      // Recipe/Fitness routes are unaffected by this opt-in thumbnail rule.
+      if ((modeKey === "healthy_eating/breakfast" || modeKey === "healthy_eating/lunch") &&
+          req.linklyfePremiumAccessVerified !== true) {
+        return res.status(403).json({
+          error: true,
+          code: "subscription_required",
+          message: "An active LinkLyfe trial or subscription is required."
+        });
+      }
       const isRecipeRemix = !modeKey;
       const baseDish = safeString(req.body.baseDish).trim();
       const cuisine = safeString(req.body.cuisine).trim();
@@ -3445,6 +3460,9 @@ async function requireLinklyfeTrialOrSubscription(req, res, next) {
     const trial = trialSnap.exists ? trialSnap.data() : null;
     const paid = paidSnap.exists ? paidSnap.data() : null;
     if (linklyfeTrialActiveNow(trial) || linklyfeSubscriptionEntitlementActiveNow(paid)) {
+      // P46: allow the optional Agenda image route to require real, verified access
+      // even while legacy premium traffic is in monitor mode.
+      req.linklyfePremiumAccessVerified = true;
       return next();
     }
     logMonitoringEvent(req, "premium_access_required", {
