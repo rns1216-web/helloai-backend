@@ -3725,6 +3725,139 @@ app.use((err, req, res, next) => {
 });
 
 // --------------------------------------------------
+// WAVE 4 v36 — OPT-IN ORPHANED RECENT RESULTS CLEANUP
+// --------------------------------------------------
+// An older LinkLyfe APK cannot know about this new collection when its user
+// deletes an account. This bounded sweep detects deletion of the associated
+// Firebase Authentication user and eventually removes that account's Recent
+// Results document. It DOES NOT touch existing projects, profiles, Agenda,
+// identity bindings, trial records, subscription records, or any API route.
+//
+// Disabled by default. Deploy and verify the matching v36 Firestore rules,
+// current-version deletion hook, and cloud-history client before enabling.
+// 'monitor' performs reads and logs anonymous counts, never deletes.
+// 'delete' deletes only after Firebase Admin returns auth/user-not-found.
+// For immediate/event-driven deletion, a separate Firebase Auth deletion
+// trigger would still be preferable; this is eventual best-effort cleanup.
+const LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE =
+  ['off', 'monitor', 'delete'].includes(
+    String(process.env.LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE || 'off')
+      .trim().toLowerCase()
+  )
+    ? String(process.env.LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE || 'off')
+        .trim().toLowerCase()
+    : 'off';
+const LINKLYFE_RECENT_RESULTS_ORPHAN_COLLECTION = 'linklyfe_recent_results_v1';
+const LINKLYFE_RECENT_RESULTS_SWEEP_PAGE_SIZE = 25;
+const LINKLYFE_RECENT_RESULTS_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+let linklyfeRecentResultsSweepCursor = null;
+let linklyfeRecentResultsSweepRunning = false;
+
+async function sweepLinklyfeRecentResultsOrphans() {
+  if (LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE === 'off' ||
+      linklyfeRecentResultsSweepRunning) return;
+
+  linklyfeRecentResultsSweepRunning = true;
+  let checked = 0;
+  let missing = 0;
+  let deleted = 0;
+  let unresolved = 0;
+  try {
+    let pageQuery = getFirestore()
+      .collection(LINKLYFE_RECENT_RESULTS_ORPHAN_COLLECTION)
+      .orderBy('__name__')
+      .limit(LINKLYFE_RECENT_RESULTS_SWEEP_PAGE_SIZE);
+    if (linklyfeRecentResultsSweepCursor) {
+      pageQuery = pageQuery.startAfter(linklyfeRecentResultsSweepCursor);
+    }
+    const page = await pageQuery.get();
+    if (page.empty) {
+      linklyfeRecentResultsSweepCursor = null;
+      return;
+    }
+
+    // Cursor is only advanced after successfully receiving the page. A failed
+    // Auth lookup never causes deletion; that record will be revisited on the
+    // next scan cycle after the cursor wraps.
+    linklyfeRecentResultsSweepCursor = page.docs[page.docs.length - 1];
+    if (page.size < LINKLYFE_RECENT_RESULTS_SWEEP_PAGE_SIZE) {
+      linklyfeRecentResultsSweepCursor = null;
+    }
+
+    for (const doc of page.docs) {
+      const uid = doc.data()?.ownerFirebaseUid;
+      if (typeof uid !== 'string' || !uid.trim() || uid.length > 128) {
+        unresolved += 1;
+        continue;
+      }
+      checked += 1;
+      try {
+        await getAuth().getUser(uid);
+        continue; // Existing and disabled Firebase accounts are both retained.
+      } catch (error) {
+        if (error?.code !== 'auth/user-not-found') {
+          unresolved += 1; // Auth outage, permission failure, or invalid UID: retain.
+          continue;
+        }
+      }
+
+      missing += 1;
+      if (LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE !== 'delete') continue;
+      try {
+        // Protect against a concurrent document rewrite or ownership change
+        // while the Firebase Auth lookup was in flight.
+        const didDelete = await getFirestore().runTransaction(async (tx) => {
+          const current = await tx.get(doc.ref);
+          if (!current.exists) return false;
+          if (current.data()?.ownerFirebaseUid !== uid ||
+              !current.updateTime?.isEqual(doc.updateTime)) return false;
+          tx.delete(doc.ref);
+          return true;
+        });
+        if (didDelete) deleted += 1;
+      } catch (_) {
+        unresolved += 1; // Never bypass the owner and version checks.
+      }
+    }
+  } catch (error) {
+    // Deliberately never log UIDs, request bodies, or history content.
+    console.warn(JSON.stringify({
+      event: 'recent_results_orphan_sweep_failed',
+      mode: LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE,
+      ...safeBackendErrorMeta(error)
+    }));
+  } finally {
+    linklyfeRecentResultsSweepRunning = false;
+    if (checked || missing || deleted || unresolved) {
+      console.log(JSON.stringify({
+        event: 'recent_results_orphan_sweep',
+        mode: LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE,
+        checked,
+        missing,
+        deleted,
+        unresolved
+      }));
+    }
+  }
+}
+
+// No extra background work is scheduled while the release switch is OFF.
+// In production this timer only runs while the existing Render instance is up;
+// it is not a substitute for an Auth deletion trigger or scheduled Cloud Job.
+if (LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE !== 'off') {
+  const orphanSweepInterval = setInterval(
+    () => { void sweepLinklyfeRecentResultsOrphans(); },
+    LINKLYFE_RECENT_RESULTS_SWEEP_INTERVAL_MS
+  );
+  orphanSweepInterval.unref?.();
+  const orphanSweepInitial = setTimeout(
+    () => { void sweepLinklyfeRecentResultsOrphans(); },
+    2 * 60 * 1000
+  );
+  orphanSweepInitial.unref?.();
+}
+
+// --------------------------------------------------
 // START SERVER
 // --------------------------------------------------
 app.listen(PORT, () => {
