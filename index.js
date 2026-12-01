@@ -3752,6 +3752,36 @@ const LINKLYFE_RECENT_RESULTS_SWEEP_PAGE_SIZE = 25;
 const LINKLYFE_RECENT_RESULTS_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 let linklyfeRecentResultsSweepCursor = null;
 let linklyfeRecentResultsSweepRunning = false;
+// Wave 4 v46: require two independent Auth 404 observations before deletion.
+// These are process-local safeguards, not a claim of immediate guaranteed cleanup.
+const LINKLYFE_RECENT_RESULTS_CONFIRM_DELAY_MS = 10 * 60 * 1000;
+const LINKLYFE_RECENT_RESULTS_CONFIRM_TTL_MS = 48 * 60 * 60 * 1000;
+const LINKLYFE_RECENT_RESULTS_CONFIRM_MAX = 5000;
+const linklyfeRecentResultsMissingConfirmations = new Map();
+
+function rememberLinklyfeRecentResultsMissing(doc, uid) {
+  const now = Date.now();
+  // Limit memory even if this service runs continuously with many old accounts.
+  for (const [key, observation] of linklyfeRecentResultsMissingConfirmations) {
+    if (now - observation.firstSeenAt > LINKLYFE_RECENT_RESULTS_CONFIRM_TTL_MS) {
+      linklyfeRecentResultsMissingConfirmations.delete(key);
+    }
+  }
+  const key = doc.id;
+  const version = doc.updateTime?.toMillis?.();
+  if (!Number.isFinite(version)) return false; // fail closed on missing version
+  const previous = linklyfeRecentResultsMissingConfirmations.get(key);
+  if (previous && previous.uid === uid && previous.version === version) {
+    return now - previous.firstSeenAt >= LINKLYFE_RECENT_RESULTS_CONFIRM_DELAY_MS;
+  }
+  if (linklyfeRecentResultsMissingConfirmations.size >= LINKLYFE_RECENT_RESULTS_CONFIRM_MAX) {
+    // Eviction only postpones cleanup. It cannot authorize a deletion.
+    const oldest = linklyfeRecentResultsMissingConfirmations.keys().next().value;
+    if (oldest !== undefined) linklyfeRecentResultsMissingConfirmations.delete(oldest);
+  }
+  linklyfeRecentResultsMissingConfirmations.set(key, { uid, version, firstSeenAt: now });
+  return false;
+}
 
 async function sweepLinklyfeRecentResultsOrphans() {
   if (LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE === 'off' ||
@@ -3793,6 +3823,8 @@ async function sweepLinklyfeRecentResultsOrphans() {
       checked += 1;
       try {
         await getAuth().getUser(uid);
+        // A recovered/existing Auth account invalidates any prior missing observation.
+        linklyfeRecentResultsMissingConfirmations.delete(doc.id);
         continue; // Existing and disabled Firebase accounts are both retained.
       } catch (error) {
         if (error?.code !== 'auth/user-not-found') {
@@ -3803,6 +3835,9 @@ async function sweepLinklyfeRecentResultsOrphans() {
 
       missing += 1;
       if (LINKLYFE_RECENT_RESULTS_ORPHAN_SWEEP_MODE !== 'delete') continue;
+      // First 404 only records a candidate. A later, independent sweep must
+      // re-check the same UID AND unchanged document before any deletion.
+      if (!rememberLinklyfeRecentResultsMissing(doc, uid)) continue;
       try {
         // Protect against a concurrent document rewrite or ownership change
         // while the Firebase Auth lookup was in flight.
@@ -3814,7 +3849,10 @@ async function sweepLinklyfeRecentResultsOrphans() {
           tx.delete(doc.ref);
           return true;
         });
-        if (didDelete) deleted += 1;
+        if (didDelete) {
+          deleted += 1;
+          linklyfeRecentResultsMissingConfirmations.delete(doc.id);
+        }
       } catch (_) {
         unresolved += 1; // Never bypass the owner and version checks.
       }
