@@ -3094,6 +3094,19 @@ function linklyfeV2SystemFormatGuide(lock) {
   ];
   if (!lock) return general.join("\n");
 
+  // V3 / Resume Bullets only: do not mistake warnings about missing
+  // experience for completed, user-facing resume bullets. This is deliberately
+  // scoped to one mode; no other modes or result renderers are affected.
+  if (lock.modeKey === "resume/bullets") {
+    general.push(
+      "Resume Bullets content quality: return polished, conventional resume bullets for actions, responsibilities, projects, or achievements actually supported by the input. Begin genuine bullets with direct past-tense action verbs.",
+      "Use the user's words as evidence, not proof of a job title, job duties, qualifications, instruction experience, or employment. A target role is an aspiration, not a claim of past work.",
+      "Never turn missing evidence into a resume bullet. Do not write bullets such as 'no experience was provided,' 'no metrics were supplied,' 'only personal interests were mentioned,' or other analysis of what the user did not say.",
+      "If useful real actions are present but details are thin, write fewer truthful, specific-enough bullets; use short editable placeholders only for details essential to a usable bullet. Do not invent employers, metrics, dates, tools, responsibilities, or outcomes.",
+      "If the achievement input consists only of likes, aspirations, song lyrics, poetry, or unrelated reflections with no verifiable action, do not disguise those as resume accomplishments. Keep the required **RESUME BULLETS** heading, then give one short, direct invitation to describe an actual task, contribution, project, or achievement instead of a fake bullet. Do not add extra headings or an apology."
+    );
+  }
+
   const required = lock.requiredSections.map((s) => s.trim());
   const optional = lock.optionalSections.map((s) => s.trim());
   if (lock.sectionStrategy === "CONTRACT_HEADERS_ONLY") {
