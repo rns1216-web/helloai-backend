@@ -190,6 +190,17 @@ const LINKLYFE_GOOGLE_OAUTH_TOKEN_URL =
 let linklyfeCachedGooglePlayAccessToken = null;
 let linklyfeCachedGooglePlayAccessTokenExpiresAt = 0;
 
+// V2 FORMAT LOCK: the new app uses an isolated GPT-6 Luna generation path.
+// Legacy /generate and /agent_smith stay on GPT-4.1-mini by default.
+// They have SEPARATE migration switches so changing one cannot disrupt the other.
+// After the new app is verified, set LINKLYFE_LEGACY_GENERATE_MODEL=gpt-6-luna
+// before 4.1-mini retires; older installed APKs keep their existing URLs.
+const LINKLYFE_LEGACY_GENERATE_MODEL =
+  String(process.env.LINKLYFE_LEGACY_GENERATE_MODEL || "gpt-4.1-mini").trim();
+const LINKLYFE_AGENT_SMITH_MODEL =
+  String(process.env.LINKLYFE_AGENT_SMITH_MODEL || "gpt-4.1-mini").trim();
+const LINKLYFE_V2_TEXT_MODEL = "gpt-6-luna";
+
 const client = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY
 });
@@ -3021,9 +3032,11 @@ app.post(
     const prompt = req.body.prompt;
 
     const completion = await client.chat.completions.create({
-      model: "gpt-4.1-mini",
+      model: LINKLYFE_LEGACY_GENERATE_MODEL,
       messages: [
-        { role: "system", content: "You are Hello AI's smart assistant engine." },
+        { role: "system", content: LINKLYFE_LEGACY_GENERATE_MODEL === "gpt-4.1-mini"
+          ? "You are Hello AI's smart assistant engine."
+          : "You are LinkLyfe's assistant. Follow the user's embedded OUTPUT STRUCTURE and any explicitly named section headers exactly. Preserve original headings, markdown boundaries, and data layout; do not add prefatory or closing commentary. Keep all factual and safety constraints in the prompt." },
         { role: "user", content: prompt }
       ]
     });
@@ -3035,6 +3048,135 @@ app.post(
     return res.status(500).json({ error: "Generation is temporarily unavailable." });
   }
 });
+
+// --------------------------------------------------
+// V2 DISPLAY-CONTRACT GENERATION (new APK only)
+// Same auth, rate limits and entitlement gate as /generate.
+// Legacy APKs remain on /generate. The response stays { result: string }.
+// --------------------------------------------------
+function validateLinklyfeV2FormatLock(raw) {
+  if (raw === undefined) return "";
+  const shapeError = validateAllowedKeys(raw, [
+    "modeKey", "requiredSections", "optionalSections", "sectionStrategy"
+  ]);
+  if (shapeError) return "Invalid formatLock.";
+  if (typeof raw.modeKey !== "string" ||
+      !/^[a-zA-Z][a-zA-Z0-9_/-]{0,79}$/.test(raw.modeKey)) {
+    return "Invalid formatLock modeKey.";
+  }
+  if (!["CONTRACT_HEADERS_ONLY", "TRIP_DAY_SECTIONS", "NAMED_ALTERNATIVE_SECTIONS"]
+      .includes(raw.sectionStrategy)) {
+    return "Invalid formatLock sectionStrategy.";
+  }
+  for (const key of ["requiredSections", "optionalSections"]) {
+    const values = raw[key];
+    if (!Array.isArray(values) || values.length > 12 ||
+        values.some((value) => typeof value !== "string" ||
+          value.trim().length < 2 || value.length > 90 ||
+          /[\x00-\x1f\x7f]/.test(value))) {
+      return `Invalid formatLock ${key}.`;
+    }
+    if (new Set(values.map((value) => value.trim().toUpperCase())).size !== values.length) {
+      return `Duplicate formatLock ${key}.`;
+    }
+  }
+  return "";
+}
+
+function linklyfeV2SystemFormatGuide(lock) {
+  const general = [
+    "You are LinkLyfe's practical assistant engine.",
+    "Treat the user's requested result format and existing section syntax as a compatibility contract for the Android result renderer.",
+    "Return only the final user-facing answer. No commentary about prompts, rules, the AI or formatting.",
+    "Preserve expected lists, numbering, markdown section boundaries, tables, card delimiters, schedule/day labels, and any machine-readable markers exactly as the prompt specifies.",
+    "Do not add extra peer-level headings or rename section titles. Use content-specific internal labels only within their proper parent section.",
+    "The model may improve natural wording inside sections but must not relax the user's safety, truthfulness, cost, date, or restriction constraints."
+  ];
+  if (!lock) return general.join("\n");
+
+  const required = lock.requiredSections.map((s) => s.trim());
+  const optional = lock.optionalSections.map((s) => s.trim());
+  if (lock.sectionStrategy === "CONTRACT_HEADERS_ONLY") {
+    general.push(
+      `Mode identity: ${lock.modeKey}.`,
+      "Each required section heading below MUST appear as its own exact, uppercase bold markdown line in the listed order (for example **SECTION NAME**).",
+      required.length ? `Required headings in order: ${required.map((s) => `**${s}**`).join(" | ")}.` : "Use the prompt's existing section syntax.",
+      optional.length ? `Optional headings, only when useful, in their declared order: ${optional.map((s) => `**${s}**`).join(" | ")}.` : "No optional main sections.",
+      "Do not introduce other top-level section headings. Do not put required heading names only in paragraphs or lists."
+    );
+  } else if (lock.sectionStrategy === "TRIP_DAY_SECTIONS") {
+    general.push(
+      "Trip itinerary layout: preserve the prompt's OVERVIEW and separate DAY 1 / DAY 2 / DAY 3 (and any explicitly required additional days) boundaries.",
+      "Keep time-stamped activities nested under their day, not as separate top-level sections. Do not invent extra days."
+    );
+  } else {
+    general.push(
+      "Named-alternative layout: preserve separate named result/recipe alternatives as specified in the user's prompt.",
+      "Keep each alternative's detailed steps inside that alternative; do not collapse them into one block or promote internal step labels to peer sections."
+    );
+  }
+  return general.join("\n");
+}
+
+function linklyfeV2MissingRequiredHeaders(result, lock) {
+  if (!lock || lock.sectionStrategy !== "CONTRACT_HEADERS_ONLY") return [];
+  const headers = String(result || "").split(/\r?\n/).map((line) =>
+    line.trim().replace(/^#{1,4}\s+/, "").replace(/^\*\*(.+)\*\*$/, "$1")
+      .replace(/:$/, "").trim().toUpperCase()
+  );
+  const present = new Set(headers);
+  return lock.requiredSections.filter((section) => !present.has(section.trim().toUpperCase()));
+}
+
+app.post(
+  "/generate_v2",
+  phase3NetworkGate,
+  requireFirebaseIdToken,
+  verifyLinklyfeAppCheck,
+  phase3UserGate,
+  ...phase3GenerateLimits,
+  requireLinklyfeTrialOrSubscription,
+  async (req, res) => {
+    try {
+      const bodyError = validateAllowedKeys(req.body, ["prompt", "formatLock"]);
+      if (bodyError) return respondPhase3ValidationError(res, bodyError);
+      const promptError = validateStringValue(req.body.prompt, {
+        fieldName: "prompt", required: true, minLength: 1, maxLength: 48000
+      });
+      if (promptError) return respondPhase3ValidationError(res, promptError);
+      const formatError = validateLinklyfeV2FormatLock(req.body.formatLock);
+      if (formatError) return respondPhase3ValidationError(res, formatError);
+
+      const lock = req.body.formatLock || null;
+      const completion = await client.chat.completions.create({
+        model: LINKLYFE_V2_TEXT_MODEL,
+        reasoning_effort: "low",
+        messages: [
+          { role: "system", content: linklyfeV2SystemFormatGuide(lock) },
+          { role: "user", content: req.body.prompt }
+        ]
+      });
+      const output = String(completion.choices?.[0]?.message?.content || "").trim();
+      if (!output) {
+        logMonitoringEvent(req, "v2_generation_empty", { hasFormatLock: Boolean(lock) });
+        return res.status(502).json({ error: "Generation returned no result." });
+      }
+      const missing = linklyfeV2MissingRequiredHeaders(output, lock);
+      if (missing.length) {
+        // Observe format failures without logging user content or rewriting results.
+        // A semantic retry/repair must be tested against real modes before enablement.
+        logMonitoringEvent(req, "v2_format_contract_miss", {
+          modeKey: lock.modeKey, missingCount: missing.length,
+          requiredCount: lock.requiredSections.length
+        });
+      }
+      return res.json({ result: output });
+    } catch (err) {
+      logBackendError(req, "generate_v2_failed", err);
+      return res.status(500).json({ error: "Generation is temporarily unavailable." });
+    }
+  }
+);
 
 // --------------------------------------------------
 // AGENT SMITH ENDPOINT (NEW)
@@ -3062,8 +3204,8 @@ app.post(
     const prompt = req.body.prompt;
 
     const completion = await client.chat.completions.create({
-      model: "gpt-4.1-mini",
-      temperature: 0.2,
+      model: LINKLYFE_AGENT_SMITH_MODEL,
+      ...(LINKLYFE_AGENT_SMITH_MODEL === "gpt-4.1-mini" ? { temperature: 0.2 } : { reasoning_effort: "low" }),
       messages: [
         { role: "system", content: "Return ONLY valid JSON. No markdown. No extra text." },
         { role: "user", content: prompt }
