@@ -3094,18 +3094,6 @@ function linklyfeV2SystemFormatGuide(lock) {
   ];
   if (!lock) return general.join("\n");
 
-  // V4 / Resume Bullets only: produce helpful drafts from rough input.
-  // This mode-specific change leaves other modes and output contracts unchanged.
-  if (lock.modeKey === "resume/bullets") {
-    general.push(
-      "Resume Bullets goal: transform whatever the user gives you into the strongest useful, role-relevant resume bullet drafts. Complete the task instead of teaching the user how to provide better input.",
-      "Treat informal, short, incomplete, playful, poetic, or interest-based text as potentially meaningful. Interpret it constructively as interests, activities, creative expression, or transferable strengths related to the target role.",
-      "Write 2 to 4 concise, polished, action-led resume-style bullets when any relevant signal is present. Give a finished draft without requesting a more detailed task, project, or achievement.",
-      "Keep the writing believable and grounded in the input. Do not invent employers, paid work, formal teaching or instruction experience, credentials, specific projects or performances, quantitative results, or other concrete achievements the user did not describe.",
-      "Keep the exact **RESUME BULLETS** heading followed by bullets only. Do not include missing-evidence warnings, analysis of absent experience, apologies, coaching, or a follow-up question."
-    );
-  }
-
   const required = lock.requiredSections.map((s) => s.trim());
   const optional = lock.optionalSections.map((s) => s.trim());
   if (lock.sectionStrategy === "CONTRACT_HEADERS_ONLY") {
