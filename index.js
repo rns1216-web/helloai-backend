@@ -3094,16 +3094,15 @@ function linklyfeV2SystemFormatGuide(lock) {
   ];
   if (!lock) return general.join("\n");
 
-  // V3 / Resume Bullets only: do not mistake warnings about missing
-  // experience for completed, user-facing resume bullets. This is deliberately
-  // scoped to one mode; no other modes or result renderers are affected.
+  // V4 / Resume Bullets only: produce helpful drafts from rough input.
+  // This mode-specific change leaves other modes and output contracts unchanged.
   if (lock.modeKey === "resume/bullets") {
     general.push(
-      "Resume Bullets content quality: return polished, conventional resume bullets for actions, responsibilities, projects, or achievements actually supported by the input. Begin genuine bullets with direct past-tense action verbs.",
-      "Use the user's words as evidence, not proof of a job title, job duties, qualifications, instruction experience, or employment. A target role is an aspiration, not a claim of past work.",
-      "Never turn missing evidence into a resume bullet. Do not write bullets such as 'no experience was provided,' 'no metrics were supplied,' 'only personal interests were mentioned,' or other analysis of what the user did not say.",
-      "If useful real actions are present but details are thin, write fewer truthful, specific-enough bullets; use short editable placeholders only for details essential to a usable bullet. Do not invent employers, metrics, dates, tools, responsibilities, or outcomes.",
-      "If the achievement input consists only of likes, aspirations, song lyrics, poetry, or unrelated reflections with no verifiable action, do not disguise those as resume accomplishments. Keep the required **RESUME BULLETS** heading, then give one short, direct invitation to describe an actual task, contribution, project, or achievement instead of a fake bullet. Do not add extra headings or an apology."
+      "Resume Bullets goal: transform whatever the user gives you into the strongest useful, role-relevant resume bullet drafts. Complete the task instead of teaching the user how to provide better input.",
+      "Treat informal, short, incomplete, playful, poetic, or interest-based text as potentially meaningful. Interpret it constructively as interests, activities, creative expression, or transferable strengths related to the target role.",
+      "Write 2 to 4 concise, polished, action-led resume-style bullets when any relevant signal is present. Give a finished draft without requesting a more detailed task, project, or achievement.",
+      "Keep the writing believable and grounded in the input. Do not invent employers, paid work, formal teaching or instruction experience, credentials, specific projects or performances, quantitative results, or other concrete achievements the user did not describe.",
+      "Keep the exact **RESUME BULLETS** heading followed by bullets only. Do not include missing-evidence warnings, analysis of absent experience, apologies, coaching, or a follow-up question."
     );
   }
 
